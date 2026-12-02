@@ -19,8 +19,9 @@ class AnswerController extends Controller
         $user = $request->user();
 
         $query = Answer::query()->with([
-            'attempt',
+            'attempt.user',
             'question.quiz',
+            'question.options',
         ]);
 
         if ($user->role === 'student') {
@@ -116,6 +117,12 @@ class AnswerController extends Controller
             ]);
         });
 
+        $answer->load([
+            'attempt.user',
+            'question.options',
+            'question.quiz',
+        ]);
+
         return (new AnswerResource($answer))
             ->response()
             ->setStatusCode(201);
@@ -124,6 +131,12 @@ class AnswerController extends Controller
     public function show(Answer $answer, Request $request)
     {
         $this->authorizeAnswerAccess($answer, $request->user());
+
+        $answer->load([
+            'attempt.user',
+            'question.options',
+            'question.quiz',
+        ]);
 
         return new AnswerResource($answer);
     }
@@ -191,7 +204,13 @@ class AnswerController extends Controller
             $answer->save();
         });
 
-        return new AnswerResource($answer->fresh());
+        $answer->refresh()->load([
+            'attempt.user',
+            'question.options',
+            'question.quiz',
+        ]);
+
+        return new AnswerResource($answer);
     }
 
     public function grade(
@@ -208,8 +227,6 @@ class AnswerController extends Controller
             $answer->awarded_points = $points;
             $answer->save();
 
-            // Check every essay question in this quiz,
-            // including questions the student did not answer.
             $hasUngradedEssays = Question::query()
                 ->where('quiz_id', $attempt->quiz_id)
                 ->where('type', 'essay')
@@ -251,7 +268,6 @@ class AnswerController extends Controller
                 : null,
         ]);
     }
-
 
     public function destroy(Answer $answer, Request $request)
     {

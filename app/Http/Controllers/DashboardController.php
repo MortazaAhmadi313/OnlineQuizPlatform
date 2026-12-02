@@ -7,6 +7,8 @@ use App\Models\Category;
 use App\Models\Quiz;
 use App\Models\Attempt;
 use Illuminate\Http\Request;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
 
 class DashboardController extends Controller
 {
@@ -24,9 +26,6 @@ class DashboardController extends Controller
         };
     }
 
-    /**
-     * Admin Dashboard
-     */
     private function adminDashboard()
     {
         $recentAttempts = Attempt::with([
@@ -59,12 +58,15 @@ class DashboardController extends Controller
             ],
 
             'recent_activity' => $recentAttempts,
+
+            'charts' => [
+                'user_distribution' => $this->userDistribution(),
+                'activity_trend' => $this->activityTrend(),
+                'quiz_performance' => $this->quizPerformance(),
+            ],
         ]);
     }
 
-    /**
-     * Teacher Dashboard
-     */
     private function teacherDashboard(User $user)
     {
         $quizIds = Quiz::where('created_by', $user->id)
@@ -107,12 +109,14 @@ class DashboardController extends Controller
             ],
 
             'recent_activity' => $recentAttempts,
+
+            'charts' => [
+                'quiz_performance' => $this->quizPerformance($user->id),
+                'student_performance' => $this->studentPerformance($user->id),
+            ],
         ]);
     }
 
-    /**
-     * Student Dashboard
-     */
     private function studentDashboard(User $user)
     {
         $recentAttempts = Attempt::with([
@@ -166,10 +170,47 @@ class DashboardController extends Controller
                     });
                 });
             })
-            ->max('score') ?? 0;
+            ->map(function ($attempt) {
+                $totalPoints = $attempt->quiz?->questions->sum('points') ?? 0;
+
+                return $totalPoints > 0
+                    ? ((float) $attempt->score / $totalPoints) * 100
+                    : 0;
+            })
+            ->max() ?? 0;
+
+        $bestScore = number_format((float) $bestScore, 2, '.', '');
+
+        $scoreTrend = $completedAttempts
+            ->filter(function ($attempt) {
+                $essayQuestions = $attempt->quiz?->questions
+                    ->where('type', 'essay') ?? collect();
+
+                return $essayQuestions->every(function ($question) use ($attempt) {
+                    return $attempt->answers->contains(function ($answer) use ($question) {
+                        return $answer->question_id === $question->id
+                            && $answer->awarded_points !== null;
+                    });
+                });
+            })
+            ->sortBy('completed_at')
+            ->take(-10)
+            ->values()
+            ->map(function ($attempt) {
+                $totalPoints = $attempt->quiz?->questions->sum('points') ?? 0;
+
+                return [
+                    'quiz' => $attempt->quiz?->title,
+                    'score' => $totalPoints > 0
+                        ? round(((float) $attempt->score / $totalPoints) * 100, 2)
+                        : null,
+                    'completed_at' => $attempt->completed_at,
+                ];
+            });
 
         return response()->json([
             'role' => 'student',
+
             'stats' => [
                 'available_quizzes' => Quiz::where('status', 'published')->count(),
                 'total_attempts' => Attempt::where('user_id', $user->id)->count(),
@@ -181,7 +222,139 @@ class DashboardController extends Controller
                     ->count(),
                 'best_score' => $bestScore,
             ],
+
             'recent_activity' => $recentAttempts,
+
+            'charts' => [
+                'score_trend' => $scoreTrend,
+            ],
         ]);
+    }
+
+    private function userDistribution()
+    {
+        return [
+            [
+                'role' => 'Students',
+                'value' => User::where('role', 'student')->count(),
+            ],
+            [
+                'role' => 'Teachers',
+                'value' => User::where('role', 'teacher')->count(),
+            ],
+            [
+                'role' => 'Admins',
+                'value' => User::where('role', 'admin')->count(),
+            ],
+        ];
+    }
+
+    private function activityTrend()
+    {
+        $startDate = now()->startOfMonth()->subMonths(5);
+        $endDate = now()->endOfMonth();
+
+        $quizActivity = Quiz::selectRaw(
+            "DATE_FORMAT(created_at, '%Y-%m') as month, COUNT(*) as total"
+        )
+            ->whereBetween('created_at', [$startDate, $endDate])
+            ->groupBy('month')
+            ->pluck('total', 'month');
+
+        $attemptActivity = Attempt::selectRaw(
+            "DATE_FORMAT(created_at, '%Y-%m') as month, COUNT(*) as total"
+        )
+            ->whereBetween('created_at', [$startDate, $endDate])
+            ->groupBy('month')
+            ->pluck('total', 'month');
+
+        $result = [];
+
+        for ($i = 0; $i < 6; $i++) {
+            $date = $startDate->copy()->addMonths($i);
+            $month = $date->format('Y-m');
+
+            $result[] = [
+                'month' => $date->format('M'),
+                'quizzes' => (int) ($quizActivity[$month] ?? 0),
+                'attempts' => (int) ($attemptActivity[$month] ?? 0),
+            ];
+        }
+
+        return $result;
+    }
+
+    private function quizPerformance(?int $teacherId = null)
+    {
+        $query = Attempt::query()
+            ->join('quizzes', 'attempts.quiz_id', '=', 'quizzes.id')
+            ->joinSub(
+                DB::table('questions')
+                    ->select('quiz_id')
+                    ->selectRaw('SUM(points) as total_points')
+                    ->groupBy('quiz_id'),
+                'question_totals',
+                fn($join) => $join->on(
+                    'question_totals.quiz_id',
+                    '=',
+                    'quizzes.id'
+                )
+            )
+            ->whereIn('attempts.status', ['completed', 'expired'])
+            ->where('question_totals.total_points', '>', 0);
+
+        if ($teacherId !== null) {
+            $query->where('quizzes.created_by', $teacherId);
+        }
+
+        return $query
+            ->selectRaw('
+            quizzes.id,
+            quizzes.title as quiz,
+            ROUND(
+                AVG((attempts.score / question_totals.total_points) * 100),
+                2
+            ) as average_score,
+            COUNT(attempts.id) as total_attempts
+        ')
+            ->groupBy('quizzes.id', 'quizzes.title')
+            ->orderByDesc('average_score')
+            ->limit(8)
+            ->get();
+    }
+
+    private function studentPerformance(int $teacherId)
+    {
+        return Attempt::query()
+            ->join('quizzes', 'attempts.quiz_id', '=', 'quizzes.id')
+            ->join('users', 'attempts.user_id', '=', 'users.id')
+            ->joinSub(
+                DB::table('questions')
+                    ->select('quiz_id')
+                    ->selectRaw('SUM(points) as total_points')
+                    ->groupBy('quiz_id'),
+                'question_totals',
+                fn($join) => $join->on(
+                    'question_totals.quiz_id',
+                    '=',
+                    'quizzes.id'
+                )
+            )
+            ->where('quizzes.created_by', $teacherId)
+            ->whereIn('attempts.status', ['completed', 'expired'])
+            ->where('question_totals.total_points', '>', 0)
+            ->selectRaw('
+            users.id,
+            users.name as student,
+            ROUND(
+                AVG((attempts.score / question_totals.total_points) * 100),
+                2
+            ) as average_score,
+            COUNT(attempts.id) as total_attempts
+        ')
+            ->groupBy('users.id', 'users.name')
+            ->orderByDesc('average_score')
+            ->limit(8)
+            ->get();
     }
 }

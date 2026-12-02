@@ -6,10 +6,10 @@ use App\Http\Requests\StoreAttemptRequest;
 use App\Http\Requests\UpdateAttemptRequest;
 use App\Http\Resources\AttemptResource;
 use App\Models\Attempt;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use App\Models\Question;
 use App\Models\Leaderboard;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class AttemptController extends Controller
 {
@@ -17,7 +17,12 @@ class AttemptController extends Controller
     {
         $user = $request->user();
 
-        $query = Attempt::query()->with('user');
+        $query = Attempt::query()->with([
+            'user',
+            'quiz' => function ($query) {
+                $query->withCount('questions');
+            },
+        ]);
 
         if ($user->role === 'teacher') {
             $query->whereHas('quiz', function ($q) use ($user) {
@@ -46,7 +51,10 @@ class AttemptController extends Controller
             $direction = 'desc';
         }
 
-        $perPage = min(100, max(1, (int) $request->query('per_page', 15)));
+        $perPage = min(
+            100,
+            max(1, (int) $request->query('per_page', 15))
+        );
 
         return AttemptResource::collection(
             $query->orderBy($sort, $direction)->paginate($perPage)
@@ -66,7 +74,14 @@ class AttemptController extends Controller
             'completed_at' => null,
         ]);
 
-        return (new AttemptResource($attempt->load('user')))
+        $attempt->load([
+            'user',
+            'quiz' => function ($query) {
+                $query->withCount('questions');
+            },
+        ]);
+
+        return (new AttemptResource($attempt))
             ->response()
             ->setStatusCode(201);
     }
@@ -83,8 +98,8 @@ class AttemptController extends Controller
             || (
                 $user->role === 'teacher'
                 && $attempt->quiz()
-                ->where('created_by', $user->id)
-                ->exists()
+                    ->where('created_by', $user->id)
+                    ->exists()
             );
 
         abort_unless(
@@ -93,9 +108,15 @@ class AttemptController extends Controller
             'You are not allowed to view this attempt.'
         );
 
-        return new AttemptResource($attempt->load('user'));
-    }
+        $attempt->load([
+            'user',
+            'quiz' => function ($query) {
+                $query->withCount('questions');
+            },
+        ]);
 
+        return new AttemptResource($attempt);
+    }
 
     public function submit(Request $request, Attempt $attempt)
     {
@@ -160,7 +181,12 @@ class AttemptController extends Controller
                 'completed_at' => now(),
             ]);
 
-            return $attempt->fresh(['quiz']);
+            return $attempt->fresh([
+                'user',
+                'quiz' => function ($query) {
+                    $query->withCount('questions');
+                },
+            ]);
         });
 
         if (
@@ -177,11 +203,9 @@ class AttemptController extends Controller
             'message' => $attempt->status === 'expired'
                 ? 'The attempt has expired.'
                 : 'The attempt was submitted successfully.',
-            'attempt' => new \App\Http\Resources\AttemptResource($attempt),
+            'attempt' => new AttemptResource($attempt),
         ]);
     }
-
-
 
     public function update(
         UpdateAttemptRequest $request,

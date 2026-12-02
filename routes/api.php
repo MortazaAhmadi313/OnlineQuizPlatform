@@ -36,6 +36,8 @@ Route::prefix('v1')->group(function () {
 
         Route::post('/logout', [AuthController::class, 'logout']);
         Route::get('/me', [AuthController::class, 'me']);
+        Route::put('/me', [AuthController::class, 'updateProfile']);
+        Route::put('/me/password', [AuthController::class, 'updatePassword']);
         Route::post('/me/avatar', [AvatarController::class, 'store']);
 
         Route::apiResource('categories', CategoryController::class);

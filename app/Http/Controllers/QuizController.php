@@ -6,11 +6,13 @@ use Illuminate\Http\Request;
 use App\Http\Requests\StoreQuizRequest;
 use App\Http\Requests\UpdateQuizRequest;
 use App\Models\Quiz;
+use App\Models\Attempt;
 use App\Http\Resources\QuizResource;
 
 class QuizController extends Controller
 {
     use \Illuminate\Foundation\Auth\Access\AuthorizesRequests;
+
     public function index(Request $request)
     {
         $user = $request->user();
@@ -87,6 +89,12 @@ class QuizController extends Controller
     public function destroy(Quiz $quiz)
     {
         $this->authorize('delete', $quiz);
+
+        if (Attempt::where('quiz_id', $quiz->id)->exists()) {
+            return response()->json([
+                'message' => 'This quiz cannot be deleted because students have already attempted it.',
+            ], 409);
+        }
 
         $quiz->delete();
 
